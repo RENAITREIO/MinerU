@@ -1,28 +1,25 @@
-# Use the official vllm image for gpu with Turing、Ampere、Ada Lovelace、Hopper、Blackwell architecture (7.5 <= Compute Capability <= 12.1)
-# The default base image uses vLLM 0.30.0 with CUDA 13.0. For CUDA 12.9 environments, switch to the commented cu129 image below.
-# Compute Capability version query (https://developer.nvidia.com/cuda-gpus)
-# support x86_64 architecture and ARM(AArch64) architecture
-FROM vllm/vllm-openai:v0.30.0
-# vLLM 0.30.0's CUDA 12.9 image fails to import torchvision on amd64 (https://github.com/vllm-project/vllm/issues/59057).
-# FROM vllm/vllm-openai:v0.29.0-cu129
+FROM python:3.12-slim-bookworm
 
-# Install libgl for opencv support
+# Use cu129 for hosts that require CUDA 12.9.
+ARG PYTORCH_CUDA=cu130
+
+# OpenMP runtime for inference.
 RUN apt-get update && \
-    apt-get install -y \
-        libgl1 && \
-    apt-get clean && \
+    apt-get install -y --no-install-recommends libgomp1 && \
     rm -rf /var/lib/apt/lists/*
 
-# Install MinerU 4 with Torch; reuse vLLM from the base image.
-RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' --break-system-packages && \
-    python3 -m pip cache purge
+# Drop Torch development files and Triton's static profiling libraries in the install layer.
+RUN python3 -m pip install --no-cache-dir --index-url "https://download.pytorch.org/whl/${PYTORCH_CUDA}" \
+    "torch==2.12.1+${PYTORCH_CUDA}" "torchvision==0.27.1+${PYTORCH_CUDA}" && \
+    cd "$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')" && \
+    rm -rf torch/include torch/share/cmake torch/bin/protoc* triton/backends/nvidia/lib/cupti/*_static.a
+RUN python3 -m pip install --no-cache-dir 'mineru[torch]>=4.0,<5'
 
-# Keep build-time model downloads and runtime selection aligned, including builds without a GPU.
-ENV MINERU_MODEL_SMALL_BACKEND=torch \
-    MINERU_MODEL_VLM_ENGINE=vllm
+ENV MINERU_MODEL_SMALL_BACKEND=torch
 
-# Download the Torch bundle and original VLM weights.
-RUN /bin/bash -c "mineru-kit models download --tier standard --small-backend torch --vlm-engine vllm -s huggingface"
+# Bundle only the Torch models needed by Basic. Pass --tier basic when running MinerU.
+RUN mineru-kit models download --tier basic --small-backend torch -s huggingface && \
+    rm -rf "$HOME/.cache"
 
-# Set the entry point to activate the virtual environment and run the command line tool
+# Use the bundled model files at runtime.
 ENTRYPOINT ["/bin/bash", "-c", "export MINERU_MODEL_SOURCE=local && exec \"$@\"", "--"]
